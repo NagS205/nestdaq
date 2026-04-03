@@ -19,6 +19,9 @@
 #include "plugins/tools.h"
 #include "controller/WebGui.h"
 
+#include <filesystem>
+#include <fstream>
+
 static constexpr std::string_view MyClass{"WebGui"};
 constexpr int NStates = static_cast<int>(fair::mq::State::Exiting) + 1;
 
@@ -200,6 +203,11 @@ void WebGui::InitializeFunctionList()
 
         {   "execute-script", [this](auto id, const auto &arg) {
                 ExecuteScript(id, arg);
+            }
+        },
+
+        {   "write-log", [this](auto id, const auto &arg) {
+                WriteLog(id, arg);
             }
         },
 
@@ -665,6 +673,59 @@ void WebGui::ExecuteScript(unsigned int connid, const boost::property_tree::ptre
     if (val) {
        LOG(info) << connid << " " << val;
        boost::process::system(val->data(), boost::process::std_out > stdout, boost::process::std_err > stderr, boost::process::std_in < stdin);
+    }
+}
+
+void WebGui::WriteLog(unsigned int connid, const boost::property_tree::ptree &arg)
+{
+    const auto& dir      = arg.get_optional<std::string>("dir");
+    const auto& filename = arg.get_optional<std::string>("filename");
+    const auto& content  = arg.get_optional<std::string>("content");
+
+    if (!dir || !filename || !content) {
+        LOG(error) << __func__ << " missing dir/filename/content";
+        return;
+    }
+
+    try {
+        namespace fs = std::filesystem;
+
+        const fs::path dirPath{*dir};
+        if (!fs::exists(dirPath) || !fs::is_directory(dirPath)) {
+            LOG(warn) << __func__ << " directory does not exist: " << dirPath.string();
+            return;
+        }
+
+        fs::path filePath = dirPath / *filename;
+
+        if (fs::exists(filePath)) {
+            const fs::path stem = filePath.stem();
+            const fs::path ext  = filePath.extension();
+
+            int index = 1;
+            do {
+                filePath = dirPath / fs::path(stem.string() + "_" + std::to_string(index) + ext.string());
+                ++index;
+            } while (fs::exists(filePath));
+        }
+
+        std::ofstream ofs(filePath.string(), std::ios::out);
+        if (!ofs) {
+            LOG(error) << __func__ << " failed to open file: " << filePath.string();
+            return;
+        }
+
+        ofs << *content;
+        if (!content->empty() && content->back() != '\n') {
+            ofs << '\n';
+        }
+
+        LOG(info) << connid << " write log: " << filePath.string();
+
+    } catch (const std::exception &e) {
+        LOG(error) << __func__ << " e.what() = " << e.what();
+    } catch (...) {
+        LOG(error) << __func__ << " unknown exception";
     }
 }
 
