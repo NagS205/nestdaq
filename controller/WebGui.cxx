@@ -313,11 +313,85 @@ void WebGui::ProcessData(unsigned int connid,
     const auto& key = obj.get_optional<std::string>("command");
     if (key) {
         LOG(debug) << __func__ << " key (function) = " << key.get();
-        fFuncList[key.get()](connid, obj);
+        if (*key == "execute-script" && obj.get<bool>("cancel-transition", false)) {
+            CancelCommands();
+            ExecuteScript(connid, obj);
+        } else {
+            QueueCommand(connid, obj);
+        }
     }
 //  for (auto& f : fFuncList) {
 //    f(connid, obj);
 //  }
+}
+
+//_____________________________________________________________________________
+void WebGui::QueueCommand(unsigned int connid, const boost::property_tree::ptree& arg)
+{
+    const auto value = boost::to_upper_copy(arg.get<std::string>("value", ""));
+    if (arg.get<std::string>("command", "") == "redis-publish" &&
+            (value == fairmq::command::Stop || value == fairmq::command::End ||
+             value == fairmq::command::ResetTask || value == fairmq::command::ResetDevice ||
+             value == daq::command::Reset || value == daq::command::Exit || value == daq::command::Quit)) {
+        CancelCommands();
+    }
+    {
+        std::lock_guard<std::mutex> lock{fCommandMutex};
+        fCommands.push_back({connid, arg, fCommandEpoch});
+    }
+    fCommandChanged.notify_one();
+}
+
+void WebGui::CancelCommands()
+{
+    std::lock_guard<std::mutex> lock{fCommandMutex};
+    ++fCommandEpoch;
+    for (auto it = fCommands.begin(); it != fCommands.end();) {
+        if (it->argument.get<std::string>("command", "") == "redis-publish") {
+            it = fCommands.erase(it);
+        } else {
+            it->epoch = fCommandEpoch;
+            ++it;
+        }
+    }
+}
+
+void WebGui::CheckCommand()
+{
+    std::lock_guard<std::mutex> lock{fCommandMutex};
+    if (fCommandStopping || fExecutingEpoch != fCommandEpoch) {
+        throw std::runtime_error("State transition cancelled by a recovery command");
+    }
+}
+
+void WebGui::PublishCommand(const std::string& message)
+{
+    std::lock_guard<std::mutex> lock{fCommandMutex};
+    if (fCommandStopping || fExecutingEpoch != fCommandEpoch) {
+        throw std::runtime_error("State transition cancelled before publish");
+    }
+    fClient->publish(fChannelName, message);
+}
+
+void WebGui::ProcessCommands()
+{
+    while (true) {
+        PendingCommand next;
+        {
+            std::unique_lock<std::mutex> lock{fCommandMutex};
+            fCommandChanged.wait(lock, [this] { return fCommandStopping || !fCommands.empty(); });
+            if (fCommandStopping) return;
+            next = std::move(fCommands.front());
+            fCommands.pop_front();
+            fExecutingEpoch = next.epoch;
+        }
+        try {
+            if (next.argument.get<std::string>("command") == "redis-publish") CheckCommand();
+            fFuncList.at(next.argument.get<std::string>("command"))(next.connid, next.argument);
+        } catch (const std::exception& e) {
+            LOG(error) << "Controller command: " << e.what();
+        }
+    }
 }
 
 //_____________________________________________________________________________
@@ -458,45 +532,49 @@ void WebGui::RedisPublishDaqCommand(unsigned int connid, const boost::property_t
 
             // use boost::iequals for case insensitive compare
             if (boost::iequals(v, fairmq::command::Connect)) {
-                fClient->publish(fChannelName, toMessage(fairmq::command::Connect));
+                PublishCommand(toMessage(fairmq::command::Connect));
                 if (waitDeviceReadyFlag) {
                     Wait(services, instances, waitDeviceReadyTargets);
                 }
 
             } else if (boost::iequals(v, fairmq::command::InitTask)) {
                 if (waitDeviceReadyFlag) {
-                    fClient->publish(fChannelName, toMessage(fairmq::command::Connect));
+                    PublishCommand(toMessage(fairmq::command::Connect));
                     Wait(services, instances, waitDeviceReadyTargets);
                 }
-                fClient->publish(fChannelName, toMessage(fairmq::command::InitTask));
+                PublishCommand(toMessage(fairmq::command::InitTask));
                 if (waitReadyFlag) {
                     Wait(services, instances, waitReadyTargets);
                 }
 
             } else if (boost::iequals(v, fairmq::command::Run)) {
                 if (waitDeviceReadyFlag) {
-                    fClient->publish(fChannelName, toMessage(fairmq::command::Connect));
+                    PublishCommand(toMessage(fairmq::command::Connect));
                     Wait(services, instances, waitDeviceReadyTargets);
                 }
                 if (waitReadyFlag) {
-                    fClient->publish(fChannelName, toMessage(fairmq::command::InitTask));
+                    PublishCommand(toMessage(fairmq::command::InitTask));
                     Wait(services, instances, waitReadyTargets);
                 }
                 LOG(debug) << " pre-run = " << fPreRunCommand;
+                CheckCommand();
                 boost::process::system(fPreRunCommand.data(), boost::process::std_out > stdout, boost::process::std_err > stderr, boost::process::std_in < stdin);
-                fClient->publish(fChannelName, toMessage(fairmq::command::Run));
+                PublishCommand(toMessage(fairmq::command::Run));
                 LOG(debug) << " post-run = " << fPostRunCommand;
+                CheckCommand();
                 boost::process::system(fPostRunCommand.data(), boost::process::std_out > stdout, boost::process::std_err > stderr, boost::process::std_in < stdin);
 
             } else if (boost::iequals(v,  fairmq::command::Stop)) {
                 LOG(debug) << " pre-stop = " << fPreStopCommand;
+                CheckCommand();
                 boost::process::system(fPreStopCommand.data(), boost::process::std_out > stdout, boost::process::std_err > stderr, boost::process::std_in < stdin);
-                fClient->publish(fChannelName, toMessage(fairmq::command::Stop));
+                PublishCommand(toMessage(fairmq::command::Stop));
                 LOG(debug) << " post-stop = " << fPostStopCommand;
+                CheckCommand();
                 boost::process::system(fPostStopCommand.data(), boost::process::std_out > stdout, boost::process::std_err > stderr, boost::process::std_in < stdin);
 
             } else {
-                fClient->publish(fChannelName, toMessage(v));
+                PublishCommand(toMessage(v));
             }
         } catch (const std::exception &e) {
             LOG(error) << __func__ << " e.what() = " << e.what();
@@ -734,6 +812,7 @@ void WebGui::Wait(const std::vector<std::string> &keys, const std::vector<std::s
 {
     bool done{false};
     while (!done) {
+        CheckCommand();
         std::unordered_set<std::string> stateKeys;
         for (const auto &k : keys) {
             auto s = daq::service::scan(*fClient, {daq::service::TopPrefix.data(), k, daq::service::FairMQStatePrefix.data()}, fSeparator);

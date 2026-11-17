@@ -699,6 +699,10 @@ void Plugin::Register()
         fUpdateTimeKey  = join({TopPrefix.data(), fServiceName, fId, UpdateTimePrefix.data()}, fSeparator);
         fRegisteredKeys.insert(fFairMQStateKey);
         fRegisteredKeys.insert(fUpdateTimeKey);
+        fPresence->key = join({TopPrefix.data(), fServiceName, fId, PresencePrefix.data()}, fSeparator);
+        fClient->setex(fPresence->key, fMaxTtl, boost::uuids::to_string(fUuid));
+        fRegisteredKeys.insert(fPresence->key);
+
         LOG(debug) << " precense (key) = " << fPresence->key << ", presence (ttl) = " << fMaxTtl;
 
         if (!fContext) {
@@ -877,9 +881,9 @@ void Plugin::SetId()
     if (fId.empty() && !fServiceName.empty()) {
         while (true) {
             try {
-                sw::redis::RedMutex mtx(fClient, "resource");
-                std::unique_lock<sw::redis::RedMutex> redLock(mtx, std::defer_lock);
-                if (redLock.try_lock()) {
+                sw::redis::RedLockMutex mtx(fClient, "resource");
+                sw::redis::RedLock<sw::redis::RedLockMutex> redLock(mtx, std::defer_lock);
+                if (redLock.try_lock(std::chrono::milliseconds(30000))) {
                     LOG(debug) << "got lock:  " << fUuid;
                     auto presenceKeys = scan(*fClient, {TopPrefix.data(), fServiceName, "*", PresencePrefix.data()}, fSeparator);
                     std::unordered_set<std::string> uuidList; // existing uuids

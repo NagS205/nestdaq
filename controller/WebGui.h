@@ -2,6 +2,9 @@
 #define WebGui_h
 
 #include <functional>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -35,10 +38,19 @@ public:
     using ProcessDataFunc    = std::function<void (unsigned int, const boost::property_tree::ptree&)>;
     WebGui() {
         InitializeFunctionList();
+        fCommandThread = std::thread([this] { ProcessCommands(); });
     }
     WebGui(const WebGui &) = delete;
     WebGui& operator=(const WebGui &) = delete;
     ~WebGui() {
+        {
+            std::lock_guard<std::mutex> lock{fCommandMutex};
+            fCommandStopping = true;
+            ++fCommandEpoch;
+            fCommands.clear();
+        }
+        fCommandChanged.notify_one();
+        fCommandThread.join();
         Send(0, "Disconnected.");
     }
 
@@ -118,6 +130,11 @@ private:
     void RedisIncr(unsigned int connid, const boost::property_tree::ptree &arg);
     // send command via redis pub/sub channels
     void RedisPublishDaqCommand(unsigned int connid, const boost::property_tree::ptree& arg);
+    void QueueCommand(unsigned int connid, const boost::property_tree::ptree& arg);
+    void CancelCommands();
+    void ProcessCommands();
+    void CheckCommand();
+    void PublishCommand(const std::string& message);
     void RedisSet(unsigned int connid, const boost::property_tree::ptree& arg);
     void ExecuteScript(unsigned int connid, const boost::property_tree::ptree& arg);
     void WriteLog(unsigned int connid, const boost::property_tree::ptree& arg);
@@ -126,6 +143,18 @@ private:
     void Wait(const std::unordered_set<std::string> &services, const std::unordered_set<std::string> &instances, const std::vector<std::string> &waitStateTargets);
     void Wait(const std::vector<std::string> &keys, const std::vector<std::string> &waitStateTargets);
 
+    struct PendingCommand {
+        unsigned int connid;
+        boost::property_tree::ptree argument;
+        uint64_t epoch;
+    };
+    std::mutex fCommandMutex;
+    std::condition_variable fCommandChanged;
+    std::deque<PendingCommand> fCommands;
+    uint64_t fCommandEpoch{0};
+    uint64_t fExecutingEpoch{0}; // Used only by the command worker.
+    bool fCommandStopping{false};
+    std::thread fCommandThread;
     std::mutex fMutex;
     std::unordered_map<std::string, ProcessDataFunc> fFuncList;
 

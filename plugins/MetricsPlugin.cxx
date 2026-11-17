@@ -476,9 +476,9 @@ void daq::service::MetricsPlugin::DeleteExpiredFields()
 {
     while (true) {
         try {
-            sw::redis::RedMutex mtx(fClient, "metrics");
-            std::unique_lock<sw::redis::RedMutex> redLock(mtx, std::defer_lock);
-            if (redLock.try_lock()) {
+            sw::redis::RedLockMutex mtx(fClient, "metrics");
+            sw::redis::RedLock<sw::redis::RedLockMutex> redLock(mtx, std::defer_lock);
+            if (redLock.try_lock(std::chrono::milliseconds(30000))) {
                 LOG(debug) << "got lock: " << MyClass << " " << fId;
 
                 std::unordered_map<std::string, std::string> hashInstanceToLastUpdateNS;

@@ -157,9 +157,9 @@ int main(int argc, char* argv[])
     }
     // ============================================
     daqControl->SetSendFunction([&wsSessions](auto connid, const auto& arg) {
+        std::lock_guard<std::mutex> lock{wsMutex};
         if (wsSessions.empty()) {
             LOG(debug) << " no websocket clients";
-            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
             return;
         }
         if (connid==0) { // broadcast message to registered clients
