@@ -1,5 +1,6 @@
 #ifndef WebGui_h
 #define WebGui_h
+#include "controller/ControllerBridge.h"
 
 #include <functional>
 #include <condition_variable>
@@ -36,13 +37,15 @@ struct ServiceState {
 class WebGui {
 public:
     using ProcessDataFunc    = std::function<void (unsigned int, const boost::property_tree::ptree&)>;
-    WebGui() {
+    explicit WebGui(const std::string& controllerHelper) {
         InitializeFunctionList();
+        fControllerBridge = std::make_unique<ControllerBridge>([this](unsigned int id, const std::string& msg) { Send(id, msg); }, controllerHelper);
         fCommandThread = std::thread([this] { ProcessCommands(); });
     }
     WebGui(const WebGui &) = delete;
     WebGui& operator=(const WebGui &) = delete;
     ~WebGui() {
+        fControllerBridge.reset();
         {
             std::lock_guard<std::mutex> lock{fCommandMutex};
             fCommandStopping = true;
@@ -155,6 +158,7 @@ private:
     uint64_t fExecutingEpoch{0}; // Used only by the command worker.
     bool fCommandStopping{false};
     std::thread fCommandThread;
+    std::unique_ptr<ControllerBridge> fControllerBridge;
     std::mutex fMutex;
     std::unordered_map<std::string, ProcessDataFunc> fFuncList;
 

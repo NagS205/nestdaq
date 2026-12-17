@@ -311,6 +311,22 @@ void WebGui::ProcessData(unsigned int connid,
     LOG(debug) << __func__ << " websocket connid = " << connid << " : arg =  " << arg;
     const auto &obj = to_json(arg);
     const auto& key = obj.get_optional<std::string>("command");
+    if (key && *key == "controller-request") {
+        auto request = obj;
+        request.put("channel", fChannelName);
+        request.put("hooks.pre-run", fPreRunCommand);
+        request.put("hooks.post-run", fPostRunCommand);
+        request.put("hooks.pre-stop", fPreStopCommand);
+        request.put("hooks.post-stop", fPostStopCommand);
+        if (request.get<std::string>("action", "") == "stop" || request.get<std::string>("action", "") == "boot") CancelCommands();
+        fControllerBridge->queue(connid, std::move(request));
+        return;
+    }
+    if (key && *key == "redis-publish" &&
+        (obj.get<std::string>("value", "") == "RUN" || obj.get<std::string>("value", "") == "STOP")) {
+        Send(connid, "error: Reload the controller page before RUN/STOP.");
+        return;
+    }
     if (key) {
         LOG(debug) << __func__ << " key (function) = " << key.get();
         if (*key == "execute-script" && obj.get<bool>("cancel-transition", false)) {

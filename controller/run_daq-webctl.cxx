@@ -44,6 +44,7 @@ bpo::options_description MakeOption()
     //
     ("threads", bpo::value<unsigned int>()->default_value(1), "number of threads for http server")
     //
+    ("controller-helper", bpo::value<std::string>()->default_value("/e16/u/e16daq/Run1c/daq_scripts/controller_request.py"), "Controller helper script")
     ("doc-root", bpo::value<std::string>()->default_value(std::string(DefaultDocRootPath.data())), "Directory of the document root, which is the starting point when looking for html")
     //
     ("pre-run", bpo::value<std::string>()->default_value("echo \"pre-run command\""), "Path to a script file (starting with shebang) or a command line to execute before publishing RUN command")
@@ -149,7 +150,7 @@ int main(int argc, char* argv[])
     LOG(info) << "command-channel   = " << channel;
     LOG(info) << "separator         = " << sep;
 
-    daqControl = std::make_unique<WebGui>();
+    daqControl = std::make_unique<WebGui>(vm["controller-helper"].as<std::string>());
 
     daqControl->SetPollIntervalMS(vm["poll-interval"].as<uint64_t>());
     if (!daqControl->ConnectToRedis(redisUri, channel, sep)) {
