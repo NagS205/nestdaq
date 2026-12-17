@@ -46,7 +46,7 @@ bpo::options_description makeOption() {
     wsOptions.add_options()
              //
              //
-             ("controller-helper", bpo::value<std::string>()->default_value("/e16/u/e16daq/Run1c/daq_scripts/controller_request.py"), "Controller helper script")
+             ("controller-helper", bpo::value<std::string>()->default_value(""), "Run1c controller helper script (enables controller-request for RUN and STOP)")
              ("http-uri",  bpo::value<std::string>()->default_value("http://0.0.0.0:8080"), "http server URI. (scheme://address:port)")
              //
              ("threads", bpo::value<unsigned int>()->default_value(1), "number of threads for http server")

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <regex>
 #include <sstream>
@@ -22,9 +24,6 @@
 #include "plugins/Functions.h"
 #include "plugins/tools.h"
 #include "controller/WebGui.h"
-
-#include <filesystem>
-#include <fstream>
 
 static constexpr std::string_view kMyClass{"WebGui"};
 constexpr int kNumberOfStates = static_cast<int>(fair::mq::State::Exiting) + 1;
@@ -206,7 +205,7 @@ void WebGui::initializeFunctionList()
         },
 
         {   "write-log", [this](auto id, const auto &arg) {
-                WriteLog(id, arg);
+                writeLog(id, arg);
             }
         },
 
@@ -310,17 +309,24 @@ void WebGui::processData(unsigned int conn_id,
     const auto &obj = toJson(arg);
     const auto& key = obj.get_optional<std::string>("command");
     if (key && *key == "controller-request") {
+        if (!fControllerBridge) {
+            send(conn_id, "error: --controller-helper is not configured.");
+            return;
+        }
         auto request = obj;
         request.put("channel", fChannelName);
         request.put("hooks.pre-run", fPreRunCommand);
         request.put("hooks.post-run", fPostRunCommand);
         request.put("hooks.pre-stop", fPreStopCommand);
         request.put("hooks.post-stop", fPostStopCommand);
-        if (request.get<std::string>("action", "") == "stop" || request.get<std::string>("action", "") == "boot") CancelCommands();
+        const auto action = request.get<std::string>("action", "");
+        if (action == "stop" || action == "boot") {
+            cancelCommands();
+        }
         fControllerBridge->queue(conn_id, std::move(request));
         return;
     }
-    if (key && *key == "redis-publish" &&
+    if (fControllerBridge && key && *key == "redis-publish" &&
         (obj.get<std::string>("value", "") == "RUN" || obj.get<std::string>("value", "") == "STOP")) {
         send(conn_id, "error: Reload the controller page before RUN/STOP.");
         return;
@@ -328,10 +334,10 @@ void WebGui::processData(unsigned int conn_id,
     if (key) {
         LOG(debug) << __func__ << " key (function) = " << key.get();
         if (*key == "execute-script" && obj.get<bool>("cancel-transition", false)) {
-            CancelCommands();
+            cancelCommands();
             executeScript(conn_id, obj);
         } else {
-            QueueCommand(conn_id, obj);
+            queueCommand(conn_id, obj);
         }
     }
 //  for (auto& f : fFuncList) {
@@ -339,24 +345,27 @@ void WebGui::processData(unsigned int conn_id,
 //  }
 }
 
-//_____________________________________________________________________________
-void WebGui::QueueCommand(unsigned int connid, const boost::property_tree::ptree& arg)
+void WebGui::queueCommand(unsigned int conn_id, const boost::property_tree::ptree& arg)
 {
-    const auto value = boost::to_upper_copy(arg.get<std::string>("value", ""));
+    const auto value = arg.get<std::string>("value", "");
     if (arg.get<std::string>("command", "") == "redis-publish" &&
-            (boost::iequals(value, nestdaq::fairmq::command::kStop) || boost::iequals(value, nestdaq::fairmq::command::kEnd) ||
-             boost::iequals(value, nestdaq::fairmq::command::kResetTask) || boost::iequals(value, nestdaq::fairmq::command::kResetDevice) ||
-             boost::iequals(value, nestdaq::daq::command::kReset) || boost::iequals(value, nestdaq::daq::command::kExit) || boost::iequals(value, nestdaq::daq::command::kQuit))) {
-        CancelCommands();
+            (boost::iequals(value, nestdaq::fairmq::command::kStop) ||
+             boost::iequals(value, nestdaq::fairmq::command::kEnd) ||
+             boost::iequals(value, nestdaq::fairmq::command::kResetTask) ||
+             boost::iequals(value, nestdaq::fairmq::command::kResetDevice) ||
+             boost::iequals(value, nestdaq::daq::command::kReset) ||
+             boost::iequals(value, nestdaq::daq::command::kExit) ||
+             boost::iequals(value, nestdaq::daq::command::kQuit))) {
+        cancelCommands();
     }
     {
         std::lock_guard<std::mutex> lock{fCommandMutex};
-        fCommands.push_back({connid, arg, fCommandEpoch});
+        fCommands.push_back({conn_id, arg, fCommandEpoch});
     }
     fCommandChanged.notify_one();
 }
 
-void WebGui::CancelCommands()
+void WebGui::cancelCommands()
 {
     std::lock_guard<std::mutex> lock{fCommandMutex};
     ++fCommandEpoch;
@@ -370,7 +379,7 @@ void WebGui::CancelCommands()
     }
 }
 
-void WebGui::CheckCommand()
+void WebGui::checkCommand()
 {
     std::lock_guard<std::mutex> lock{fCommandMutex};
     if (fCommandStopping || fExecutingEpoch != fCommandEpoch) {
@@ -378,7 +387,7 @@ void WebGui::CheckCommand()
     }
 }
 
-void WebGui::PublishCommand(const std::string& message)
+void WebGui::publishCommand(const std::string& message)
 {
     std::lock_guard<std::mutex> lock{fCommandMutex};
     if (fCommandStopping || fExecutingEpoch != fCommandEpoch) {
@@ -387,28 +396,31 @@ void WebGui::PublishCommand(const std::string& message)
     fClient->publish(fChannelName, message);
 }
 
-void WebGui::ProcessCommands()
+void WebGui::processCommands()
 {
     while (true) {
         PendingCommand next;
         {
             std::unique_lock<std::mutex> lock{fCommandMutex};
             fCommandChanged.wait(lock, [this] { return fCommandStopping || !fCommands.empty(); });
-            if (fCommandStopping) return;
+            if (fCommandStopping) {
+                return;
+            }
             next = std::move(fCommands.front());
             fCommands.pop_front();
             fExecutingEpoch = next.epoch;
         }
         try {
-            if (next.argument.get<std::string>("command") == "redis-publish") CheckCommand();
-            fFuncList.at(next.argument.get<std::string>("command"))(next.connid, next.argument);
+            if (next.argument.get<std::string>("command") == "redis-publish") {
+                checkCommand();
+            }
+            fFuncList.at(next.argument.get<std::string>("command"))(next.conn_id, next.argument);
         } catch (const std::exception& e) {
             LOG(error) << "Controller command: " << e.what();
         }
     }
 }
 
-//_____________________________________________________________________________
 void WebGui::processExpiredKey(std::string_view key)
 {
     LOG(trace) << __func__ << ":" << __LINE__ << " " << key;
@@ -554,49 +566,49 @@ void WebGui::redisPublishDaqCommand(unsigned int conn_id, const boost::property_
 
             // use boost::iequals for case insensitive compare
             if (boost::iequals(v, nestdaq::fairmq::command::kConnect)) {
-                PublishCommand(to_message(nestdaq::fairmq::command::kConnect));
+                publishCommand(to_message(nestdaq::fairmq::command::kConnect));
                 if (wait_device_ready_flag) {
                     wait(services, instances, kWaitDeviceReadyTargets);
                 }
 
             } else if (boost::iequals(v, nestdaq::fairmq::command::kInitTask)) {
                 if (wait_device_ready_flag) {
-                    PublishCommand(to_message(nestdaq::fairmq::command::kConnect));
+                    publishCommand(to_message(nestdaq::fairmq::command::kConnect));
                     wait(services, instances, kWaitDeviceReadyTargets);
                 }
-                PublishCommand(to_message(nestdaq::fairmq::command::kInitTask));
+                publishCommand(to_message(nestdaq::fairmq::command::kInitTask));
                 if (wait_ready_flag) {
                     wait(services, instances, kWaitReadyTargets);
                 }
 
             } else if (boost::iequals(v, nestdaq::fairmq::command::kRun)) {
                 if (wait_device_ready_flag) {
-                    PublishCommand(to_message(nestdaq::fairmq::command::kConnect));
+                    publishCommand(to_message(nestdaq::fairmq::command::kConnect));
                     wait(services, instances, kWaitDeviceReadyTargets);
                 }
                 if (wait_ready_flag) {
-                    PublishCommand(to_message(nestdaq::fairmq::command::kInitTask));
+                    publishCommand(to_message(nestdaq::fairmq::command::kInitTask));
                     wait(services, instances, kWaitReadyTargets);
                 }
                 LOG(debug) << " pre-run = " << fPreRunCommand;
-                CheckCommand();
+                checkCommand();
                 boost::process::system(fPreRunCommand.data(), boost::process::std_out > stdout, boost::process::std_err > stderr, boost::process::std_in < stdin);
-                PublishCommand(to_message(nestdaq::fairmq::command::kRun));
+                publishCommand(to_message(nestdaq::fairmq::command::kRun));
                 LOG(debug) << " post-run = " << fPostRunCommand;
-                CheckCommand();
+                checkCommand();
                 boost::process::system(fPostRunCommand.data(), boost::process::std_out > stdout, boost::process::std_err > stderr, boost::process::std_in < stdin);
 
             } else if (boost::iequals(v,  nestdaq::fairmq::command::kStop)) {
                 LOG(debug) << " pre-stop = " << fPreStopCommand;
-                CheckCommand();
+                checkCommand();
                 boost::process::system(fPreStopCommand.data(), boost::process::std_out > stdout, boost::process::std_err > stderr, boost::process::std_in < stdin);
-                PublishCommand(to_message(nestdaq::fairmq::command::kStop));
+                publishCommand(to_message(nestdaq::fairmq::command::kStop));
                 LOG(debug) << " post-stop = " << fPostStopCommand;
-                CheckCommand();
+                checkCommand();
                 boost::process::system(fPostStopCommand.data(), boost::process::std_out > stdout, boost::process::std_err > stderr, boost::process::std_in < stdin);
 
             } else {
-                PublishCommand(to_message(v));
+                publishCommand(to_message(v));
             }
         } catch (const std::exception &e) {
             LOG(error) << __func__ << " e.what() = " << e.what();
@@ -772,7 +784,7 @@ void WebGui::executeScript(unsigned int connid, const boost::property_tree::ptre
     }
 }
 
-void WebGui::WriteLog(unsigned int connid, const boost::property_tree::ptree &arg)
+void WebGui::writeLog(unsigned int conn_id, const boost::property_tree::ptree &arg)
 {
     const auto& dir      = arg.get_optional<std::string>("dir");
     const auto& filename = arg.get_optional<std::string>("filename");
@@ -786,28 +798,28 @@ void WebGui::WriteLog(unsigned int connid, const boost::property_tree::ptree &ar
     try {
         namespace fs = std::filesystem;
 
-        const fs::path dirPath{*dir};
-        if (!fs::exists(dirPath) || !fs::is_directory(dirPath)) {
-            LOG(warn) << __func__ << " directory does not exist: " << dirPath.string();
+        const fs::path dir_path{*dir};
+        if (!fs::exists(dir_path) || !fs::is_directory(dir_path)) {
+            LOG(warn) << __func__ << " directory does not exist: " << dir_path.string();
             return;
         }
 
-        fs::path filePath = dirPath / *filename;
+        fs::path file_path = dir_path / *filename;
 
-        if (fs::exists(filePath)) {
-            const fs::path stem = filePath.stem();
-            const fs::path ext  = filePath.extension();
+        if (fs::exists(file_path)) {
+            const fs::path stem = file_path.stem();
+            const fs::path ext  = file_path.extension();
 
             int index = 1;
             do {
-                filePath = dirPath / fs::path(stem.string() + "_" + std::to_string(index) + ext.string());
+                file_path = dir_path / fs::path(stem.string() + "_" + std::to_string(index) + ext.string());
                 ++index;
-            } while (fs::exists(filePath));
+            } while (fs::exists(file_path));
         }
 
-        std::ofstream ofs(filePath.string(), std::ios::out);
+        std::ofstream ofs(file_path.string(), std::ios::out);
         if (!ofs) {
-            LOG(error) << __func__ << " failed to open file: " << filePath.string();
+            LOG(error) << __func__ << " failed to open file: " << file_path.string();
             return;
         }
 
@@ -816,7 +828,7 @@ void WebGui::WriteLog(unsigned int connid, const boost::property_tree::ptree &ar
             ofs << '\n';
         }
 
-        LOG(info) << connid << " write log: " << filePath.string();
+        LOG(info) << conn_id << " write log: " << file_path.string();
 
     } catch (const std::exception &e) {
         LOG(error) << __func__ << " e.what() = " << e.what();
@@ -825,12 +837,11 @@ void WebGui::WriteLog(unsigned int connid, const boost::property_tree::ptree &ar
     }
 }
 
-//_____________________________________________________________________________
 void WebGui::wait(const std::vector<std::string> &keys, const std::vector<std::string>& wait_state_targets)
 {
     bool done{false};
     while (!done) {
-        CheckCommand();
+        checkCommand();
         std::unordered_set<std::string> state_keys;
         for (const auto &k : keys) {
             auto s = nestdaq::daq::service::scan(*fClient, {nestdaq::daq::service::kTopPrefix.data(), k, nestdaq::daq::service::kFairMQStatePrefix.data()}, fSeparator);

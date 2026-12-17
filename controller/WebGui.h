@@ -4,12 +4,11 @@
  * @file WebGui.h
  * @brief Redis-backed command handler for the web DAQ controller.
  */
-#include "controller/ControllerBridge.h"
 
-#include <functional>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -22,6 +21,8 @@
 
 // #include <boost/json.hpp> boost.json with gcc8 has a bug
 #include <boost/property_tree/ptree.hpp>
+
+#include "controller/ControllerBridge.h"
 
 namespace sw::redis {
 class Redis;
@@ -44,10 +45,13 @@ struct ServiceState {
 class WebGui {
 public:
     using ProcessDataFunc    = std::function<void (unsigned int, const boost::property_tree::ptree&)>;
-    explicit WebGui(const std::string& controllerHelper) {
+    explicit WebGui(const std::string& controller_helper = {}) {
         initializeFunctionList();
-        fControllerBridge = std::make_unique<ControllerBridge>([this](unsigned int id, const std::string& msg) { send(id, msg); }, controllerHelper);
-        fCommandThread = std::thread([this] { ProcessCommands(); });
+        if (!controller_helper.empty()) {
+            fControllerBridge = std::make_unique<ControllerBridge>(
+                [this](unsigned int id, const std::string& msg) { send(id, msg); }, controller_helper);
+        }
+        fCommandThread = std::thread([this] { processCommands(); });
     }
     WebGui(const WebGui &) = delete;
     WebGui& operator=(const WebGui &) = delete;
@@ -148,23 +152,23 @@ private:
     void subscribeToRedisPubSub();
     void wait(const std::unordered_set<std::string> &services, const std::unordered_set<std::string> &instances, const std::vector<std::string> &wait_state_targets);
     void wait(const std::vector<std::string> &keys, const std::vector<std::string> &wait_state_targets);
-    void QueueCommand(unsigned int connid, const boost::property_tree::ptree& arg);
-    void CancelCommands();
-    void ProcessCommands();
-    void CheckCommand();
-    void PublishCommand(const std::string& message);
-    void WriteLog(unsigned int connid, const boost::property_tree::ptree& arg);
+    void queueCommand(unsigned int conn_id, const boost::property_tree::ptree& arg);
+    void cancelCommands();
+    void processCommands();
+    void checkCommand();
+    void publishCommand(const std::string& message);
+    void writeLog(unsigned int conn_id, const boost::property_tree::ptree& arg);
 
     struct PendingCommand {
-        unsigned int connid;
+        unsigned int conn_id;
         boost::property_tree::ptree argument;
-        uint64_t epoch;
+        std::uint64_t epoch;
     };
     std::mutex fCommandMutex;
     std::condition_variable fCommandChanged;
     std::deque<PendingCommand> fCommands;
-    uint64_t fCommandEpoch{0};
-    uint64_t fExecutingEpoch{0}; // Used only by the command worker.
+    std::uint64_t fCommandEpoch{0};
+    std::uint64_t fExecutingEpoch{0}; // Used only by the command worker.
     bool fCommandStopping{false};
     std::thread fCommandThread;
     std::unique_ptr<ControllerBridge> fControllerBridge;
