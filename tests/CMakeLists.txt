@@ -75,3 +75,8 @@ if(opentelemetry-cpp_FOUND)
   add_dependencies(nestdaq_telemetry_library_tests nestdaq_otel)
   catch_discover_tests(nestdaq_telemetry_library_tests)
 endif()
+
+add_executable(nestdaq_topology_tests topology_peer_index_tests.cxx)
+target_include_directories(nestdaq_topology_tests PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(nestdaq_topology_tests PRIVATE Catch2::Catch2WithMain)
+catch_discover_tests(nestdaq_topology_tests)

@@ -19,6 +19,7 @@
 #include "plugins/Functions.h"
 #include "plugins/tools.h"
 #include "plugins/TopologyConfig.h"
+#include "plugins/TopologyPeerIndex.h"
 
 static constexpr std::string_view kMyClass{"nestdaq::daq::service::TopologyConfig"};
 
@@ -1058,39 +1059,25 @@ void TopologyConfig::resolveConnectAddress()
         r.lrange(my_peer_key, 0, -1, std::back_inserter(peers));
         int peer_index{0};
         SocketProperty res(sp);
-        bool is1to1{false};
+        const auto servicePrefix = fTopPrefix + fSeparator + fServiceName + fSeparator;
+        const auto channelSuffix = fSeparator + nestdaq::topology::kChannelPrefix.data() + fSeparator + sp.name;
         for (const auto& p : peers) {
             LOG(debug) << kMyClass << " " << __FUNCTION__ << " id = " << fId << " peer of " << name << " : " << p;
             const auto &k = join({p, nestdaq::topology::kPeerPrefix.data()}, fSeparator);
             std::vector<std::string> neighbors;
             r.lrange(k, 0, -1, std::back_inserter(neighbors));
             LOG(debug) << kMyClass << " " << __FUNCTION__ << ":" << __LINE__ << " id = " << fId << " n neighbors " << neighbors.size();
-            int my_index = 0; // index viewed from the peer
-            // for (const auto& n : neighbors) {
-            //   LOG(debug) << kMyClass << " " << __FUNCTION__ << ":" << __LINE__ << " id = " << fId << " neighbor: " << n;
-            // }
-            for (const auto& n : neighbors) {
-                if (n==my_channel_key) {
-                    break;
-                }
-                ++my_index;
-            }
-            if (is1to1) {
-                if (my_index!=peer_index) {
-                    ++peer_index;
-                    continue;
-                }
-            }
-            LOG(debug) << kMyClass << " " << __FUNCTION__ << ":" << __LINE__ << " id = " << fId << " my_index = " << my_index;
             std::unordered_map<std::string, std::string> h;
             r.hgetall(p, std::inserter(h, h.begin()));
             const auto &peer_property = toSocketProperty(h);
 
             LOG(debug) << "id = " << fId << " numSocket (me) = " << sp.num_sockets << ", (peer) = " << peer_property.num_sockets;
             const auto kAddress = readPeerAddress(p); //peer_health_key, *peer_ip, peer_channel);
-            const auto kMyAddressIndex = static_cast<decltype(kAddress)::size_type>(my_index);
+            const auto self = std::find(neighbors.begin(), neighbors.end(), my_channel_key);
+            // Multi-socket bind addresses use the full neighbor list.
+            const auto kMyAddressIndex = static_cast<decltype(kAddress)::size_type>(self - neighbors.begin());
             if ((sp.num_sockets<=1) && (peer_property.num_sockets<=1)) {
-                is1to1 = true;
+                const auto my_index = nestdaq::topology::pairedIndex(neighbors, self, servicePrefix, channelSuffix);
                 // 1:1 or fan-in/fan-out
                 LOG(debug) << kMyClass << " " << __FUNCTION__ << ":" << __LINE__ << " id = " << fId << " 1:1 or fan-in/fan-out ";
                 LOG(debug) << kMyClass << " " << __FUNCTION__ << ":" << __LINE__  << " id = " << fId
