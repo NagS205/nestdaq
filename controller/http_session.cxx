@@ -61,7 +61,7 @@ void HttpSession::onRead(beast::error_code ec, std::size_t bytes_transferred)
 
     // This means they closed the connection
     if(ec == http::error::end_of_stream) {
-        LOG(warn)  << "boost::beast http session: what = " << ec.message() << '\n';
+        LOG(warn)  << "boost::beast http session: what = " << ec.what() << '\n';
         doClose();
         return;
     }

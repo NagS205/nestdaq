@@ -41,7 +41,7 @@ void HttpWebSocketServer::run(std::string_view /*scheme*/, std::string_view addr
     // Capture SIGINT and SIGTERM to perform a clean shutdown
     fSignals = std::make_shared<net::signal_set>(*fContext, SIGINT, SIGTERM);
     fSignals->async_wait([&ioc = *fContext](const beast::error_code &ec, int n) {
-        LOG(fatal) << "Got signal : ec = " << ec.message() << ", n = " << n;
+        LOG(fatal) << "Got signal : ec = " << ec.what() << ", n = " << n;
         ioc.stop();
     });
 

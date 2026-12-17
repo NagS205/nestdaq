@@ -457,9 +457,9 @@ void MetricsPlugin::deleteExpiredFields()
 {
     while (true) {
         try {
-            sw::redis::RedLockMutex mtx(fClient, "metrics");
-            sw::redis::RedLock<sw::redis::RedLockMutex> red_lock(mtx, std::defer_lock);
-            if (red_lock.try_lock(std::chrono::milliseconds(30000))) {
+            sw::redis::RedMutex mtx(fClient, "metrics");
+            std::unique_lock<sw::redis::RedMutex> red_lock(mtx, std::defer_lock);
+            if (red_lock.try_lock()) {
                 LOG(debug) << "got lock: " << kMyClass << " " << fId;
 
                 std::unordered_map<std::string, std::string> hash_instance_to_last_update_ns;

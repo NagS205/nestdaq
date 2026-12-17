@@ -49,13 +49,13 @@ void WebSocketSession::onRead(beast::error_code ec, std::size_t bytes_transferre
 
     // This indicates that the WebSocketSession was closed
     if(ec == websocket::error::closed) {
-        LOG(warn) << "websocket session : " << ec.message();
+        LOG(warn) << "websocket session : " << ec.what();
         handleWebSocketClose(fId);
         return;
     }
 
     if(ec) {
-        LOG(warn) << "websocket session : " << ec.message();
+        LOG(warn) << "websocket session : " << ec.what();
         fail(ec, "websocket read");
         handleWebSocketClose(fId);
         return;
