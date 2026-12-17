@@ -412,7 +412,7 @@ auto parseTelemetryOptions(int argc, char* argv[], // NOLINT(cppcoreguidelines-a
 }
 
 auto parseFairLoggerSeverity(std::string_view severity) -> SeverityParseResult {
-    if (const auto kIt = fair::Logger::fSeverityMap.find(severity);
+    if (const auto kIt = fair::Logger::fSeverityMap.find(std::string{severity});
             kIt != fair::Logger::fSeverityMap.end()) {
         return SeverityParseResult{
             .value = static_cast<int32_t>(kIt->second),
